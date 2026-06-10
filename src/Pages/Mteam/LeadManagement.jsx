@@ -62,6 +62,17 @@ function followUpDaysDiff(isoDate) {
   const d = new Date(isoDate); d.setHours(0,0,0,0);
   return Math.ceil((d - today0()) / (1000 * 60 * 60 * 24));
 }
+function parseAnyDate(val) {
+  if (!val) return null;
+  if (typeof val.toDate === "function") return val.toDate();
+  if (typeof val === "number") return new Date(val);
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? null : d;
+}
+function fmtDateShort(d) {
+  if (!d) return "—";
+  return d.toLocaleDateString("en-IN", { day:"2-digit", month:"short", year:"numeric" });
+}
 
 const STATUS_COLORS = {
   pending:   { bg:"#33415540", color:"#94a3b8", label:"Pending" },
@@ -156,6 +167,8 @@ export default function LeadManagement({ mteamId, mobile, name }) {
   const [tabSearch, setTabSearch] = useState({ new:"", renewal:"", early:"", followup:"", completed:"" });
   const [earlyDays, setEarlyDays]             = useState(7);   // days-ahead window for Early Expiry tab
   const [subHistory, setSubHistory]           = useState({});  // { [mobile]: { loading, data:[] } }
+  const [leadFromDate, setLeadFromDate]       = useState(isoToday());
+  const [leadToDate, setLeadToDate]           = useState(isoToday());
 
   const setPage   = (tab, p) => setPages((prev) => ({ ...prev, [tab]: p }));
   const setSearch = (tab, v) => setTabSearch((p) => ({ ...p, [tab]: v }));
@@ -671,11 +684,17 @@ export default function LeadManagement({ mteamId, mobile, name }) {
   // ── Follow-up Active view ──────────────────────────────────
   const renderFollowupActive = () => {
     const q = tabSearch.followup.toLowerCase();
-    const filtered = q
-      ? followUpLeads.filter((r) =>
-          (r.userName ?? "").toLowerCase().includes(q) || (r.userMobile ?? "").includes(q)
-        )
-      : followUpLeads;
+    let filtered = followUpLeads.filter((r) => {
+      if (!leadFromDate && !leadToDate) return true;
+      if (!r.followUpDate) return true;
+      const itemDate = new Date(r.followUpDate);
+      if (leadFromDate) { const from = new Date(leadFromDate); from.setHours(0,0,0,0); if (itemDate < from) return false; }
+      if (leadToDate)   { const to   = new Date(leadToDate);   to.setHours(23,59,59,999); if (itemDate > to) return false; }
+      return true;
+    });
+    if (q) filtered = filtered.filter((r) =>
+      (r.userName ?? "").toLowerCase().includes(q) || (r.userMobile ?? "").includes(q)
+    );
 
     if (filtered.length === 0) return <EmptyState icon={<IcInboxLg />} text="No follow-ups scheduled. Set a date on any lead to see it here." />;
 
@@ -903,14 +922,35 @@ export default function LeadManagement({ mteamId, mobile, name }) {
       activeTab === "new"     ? newUsers :
       activeTab === "renewal" ? renewals : earlyExp;
 
-    const fullList = activeTab === "early"
+    let fullList = (activeTab === "early"
       ? baseList.filter((s) => {
           const exp = parseDMY(s.expirydate);
           if (!exp) return false;
           const days = daysFromToday(exp);
           return days !== null && days >= 0 && days <= earlyDays;
         })
-      : baseList;
+      : baseList
+    ).filter((item) => {
+      if (!leadFromDate && !leadToDate) return true;
+      let itemDate;
+      if (activeTab === "new") {
+        itemDate = parseAnyDate(item.createdAt);
+      } else {
+        itemDate = parseDMY(item.expirydate);
+      }
+      if (!itemDate) return true;
+      if (leadFromDate) { const from = new Date(leadFromDate); from.setHours(0,0,0,0); if (itemDate < from) return false; }
+      if (leadToDate)   { const to   = new Date(leadToDate);   to.setHours(23,59,59,999); if (itemDate > to) return false; }
+      return true;
+    });
+
+    if (activeTab === "new") {
+      fullList = [...fullList].sort((a, b) => {
+        const da = parseAnyDate(a.createdAt);
+        const db = parseAnyDate(b.createdAt);
+        return (db?.getTime() ?? 0) - (da?.getTime() ?? 0);
+      });
+    }
 
     const q = (tabSearch[activeTab] ?? "").toLowerCase();
     const currentList = q
@@ -997,7 +1037,10 @@ export default function LeadManagement({ mteamId, mobile, name }) {
                           <div style={{ width:34, height:34, borderRadius:"50%", background:"linear-gradient(135deg,#6366f1,#8b5cf6)", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:800, fontSize:14, flexShrink:0 }}>
                             {(name2||"?")[0].toUpperCase()}
                           </div>
-                          <span style={{ fontWeight:700, fontSize:13 }}>{name2}</span>
+                          <div>
+                            <span style={{ fontWeight:700, fontSize:13, display:"block" }}>{name2}</span>
+                            {isNew && (() => { const cd = parseAnyDate(item.createdAt); return cd ? <span style={{ fontSize:11, color:"var(--p-text-4)" }}>Joined: {fmtDateShort(cd)}</span> : null; })()}
+                          </div>
                         </div>
                       </td>
                       <td style={{ ...TD, fontFamily:"'Space Mono',monospace", fontSize:12 }}>{mob}</td>
@@ -1085,6 +1128,47 @@ export default function LeadManagement({ mteamId, mobile, name }) {
             </span>
           )}
         </div>
+      </div>
+
+      {/* ── Date Filter ─────────────────────────────────── */}
+      <div style={{ display:"flex", alignItems:"flex-end", gap:14, flexWrap:"wrap", marginBottom:14, background:"var(--p-card)", border:"1px solid var(--p-border)", borderRadius:12, padding:"14px 18px" }}>
+        <div style={{ display:"flex", flexDirection:"column", gap:5 }}>
+          <label style={{ fontSize:11, fontWeight:700, color:"var(--p-text-3)", textTransform:"uppercase", letterSpacing:"0.06em" }}>From Date</label>
+          <input type="date" value={leadFromDate} max={leadToDate || undefined}
+            onChange={(e) => { setLeadFromDate(e.target.value); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 12px", background:"var(--p-bg)", border:"1.5px solid var(--p-border)", borderRadius:8, color:"var(--p-text)", fontSize:13, outline:"none", fontFamily:"inherit" }}
+          />
+        </div>
+        <div style={{ display:"flex", flexDirection:"column", gap:5 }}>
+          <label style={{ fontSize:11, fontWeight:700, color:"var(--p-text-3)", textTransform:"uppercase", letterSpacing:"0.06em" }}>To Date</label>
+          <input type="date" value={leadToDate} min={leadFromDate || undefined}
+            onChange={(e) => { setLeadToDate(e.target.value); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 12px", background:"var(--p-bg)", border:"1.5px solid var(--p-border)", borderRadius:8, color:"var(--p-text)", fontSize:13, outline:"none", fontFamily:"inherit" }}
+          />
+        </div>
+        <div style={{ display:"flex", gap:6, alignItems:"center", flexWrap:"wrap" }}>
+          <button onClick={() => { const t=isoToday(); setLeadFromDate(t); setLeadToDate(t); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 14px", background:"var(--p-bg)", border:"1.5px solid #6366f150", borderRadius:8, color:"#a5b4fc", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>
+            Today
+          </button>
+          <button onClick={() => { const t=new Date(); const w=new Date(t); w.setDate(t.getDate()-6); setLeadFromDate(w.toISOString().slice(0,10)); setLeadToDate(t.toISOString().slice(0,10)); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 14px", background:"var(--p-bg)", border:"1.5px solid var(--p-border)", borderRadius:8, color:"var(--p-text-3)", fontSize:12, fontWeight:600, cursor:"pointer", fontFamily:"inherit" }}>
+            Last 7 Days
+          </button>
+          <button onClick={() => { const t=new Date(); const m=new Date(t.getFullYear(),t.getMonth(),1); setLeadFromDate(m.toISOString().slice(0,10)); setLeadToDate(t.toISOString().slice(0,10)); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 14px", background:"var(--p-bg)", border:"1.5px solid var(--p-border)", borderRadius:8, color:"var(--p-text-3)", fontSize:12, fontWeight:600, cursor:"pointer", fontFamily:"inherit" }}>
+            This Month
+          </button>
+          <button onClick={() => { setLeadFromDate(""); setLeadToDate(""); setPage("new",1); setPage("renewal",1); setPage("early",1); setPage("followup",1); }}
+            style={{ padding:"8px 14px", background:"var(--p-bg)", border:"1.5px solid var(--p-border)", borderRadius:8, color:"var(--p-text-3)", fontSize:12, fontWeight:600, cursor:"pointer", fontFamily:"inherit" }}>
+            All Dates
+          </button>
+        </div>
+        {(leadFromDate || leadToDate) && (
+          <span style={{ fontSize:12, color:"var(--p-text-4)", alignSelf:"center" }}>
+            {leadFromDate === leadToDate && leadFromDate ? `Showing: ${fmtDate(leadFromDate)}` : `${leadFromDate ? fmtDate(leadFromDate) : "Start"} → ${leadToDate ? fmtDate(leadToDate) : "Now"}`}
+          </span>
+        )}
       </div>
 
       {/* ── Tabs ───────────────────────────────────────────── */}

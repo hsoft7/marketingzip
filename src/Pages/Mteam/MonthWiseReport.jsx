@@ -36,14 +36,29 @@ const SUB_PER_PAGE = 20;
 
 const fmtINR = (n) => `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
 
+function exportCSVReport(filename, headers, rows) {
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = [headers, ...rows].map((r) => r.map(esc).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const MONTH_NAMES = [
   "January","February","March","April","May","June",
   "July","August","September","October","November","December",
 ];
 
-function getMonthKey(dateStr) {
-  const d = new Date(dateStr);
-  if (isNaN(d)) return null;
+function getMonthKey(dateVal) {
+  let d;
+  if (dateVal && typeof dateVal.toDate === "function") {
+    d = dateVal.toDate();
+  } else {
+    d = new Date(dateVal);
+  }
+  if (!d || isNaN(d.getTime())) return null;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
@@ -124,15 +139,18 @@ export default function MonthWiseReport({ mteamId, mobile }) {
   }, [mobile, mteamId]);
 
   const filtered = useMemo(() => {
-    if (!fromDate || !toDate) return subscribers;
-    const from = new Date(fromDate);
-    from.setHours(0, 0, 0, 0);
-    const to = new Date(toDate);
-    to.setHours(23, 59, 59, 999);
+    if (!fromDate && !toDate) return subscribers;
+    const from = fromDate ? new Date(fromDate) : null;
+    if (from) from.setHours(0, 0, 0, 0);
+    const to = toDate ? new Date(toDate) : null;
+    if (to) to.setHours(23, 59, 59, 999);
     return subscribers.filter((s) => {
       if (!s.PurchaseAt) return false;
-      const d = new Date(s.PurchaseAt);
-      return d >= from && d <= to;
+      const d = s.PurchaseAt?.toDate ? s.PurchaseAt.toDate() : new Date(s.PurchaseAt);
+      if (isNaN(d.getTime())) return false;
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
     });
   }, [subscribers, fromDate, toDate]);
 
@@ -186,6 +204,31 @@ export default function MonthWiseReport({ mteamId, mobile }) {
             )}
           </p>
         </div>
+        <button
+          onClick={() => {
+            const headers = ["Month", "Name", "Mobile", "Plan", "Status", "Amount (₹)", `Commission (${commPct}%)`, "Purchase Date"];
+            const rows = [];
+            monthlyData.forEach((m) => {
+              m.subs.forEach((sub) => {
+                const badge = statusBadge(sub);
+                const comm = Math.round((sub.PaymentAmount ?? 0) * (commPct / 100));
+                const d = sub.PurchaseAt?.toDate ? sub.PurchaseAt.toDate() : new Date(sub.PurchaseAt);
+                const date = sub.PurchaseAt && !isNaN(d.getTime())
+                  ? d.toLocaleDateString("en-IN", { day:"2-digit", month:"short", year:"numeric" })
+                  : "—";
+                rows.push([getMonthLabel(m.key), sub.UserName ?? "—", sub.mobileNo ?? "—", sub.plan ?? "—", badge.label, sub.PaymentAmount ?? 0, comm, date]);
+              });
+            });
+            exportCSVReport(
+              `monthly-report-${fromDate || "all"}-to-${toDate || "now"}.csv`,
+              headers, rows
+            );
+          }}
+          style={{ display:"flex", alignItems:"center", gap:6, padding:"10px 18px", borderRadius:10, border:"1.5px solid #10b98160", background:"#10b98115", color:"#10b981", fontSize:13, fontWeight:700, cursor:"pointer", whiteSpace:"nowrap" }}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download Excel ({filtered.length} records)
+        </button>
       </div>
 
       {/* ── Date Range Picker ───────────────────────────────────────── */}
@@ -409,6 +452,11 @@ const s = {
   },
   pageHeader: {
     marginBottom: 22,
+    display: "flex",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 14,
+    flexWrap: "wrap",
   },
   pageTitle: {
     margin: 0, fontSize: 22, fontWeight: 800, color: "var(--p-text)",

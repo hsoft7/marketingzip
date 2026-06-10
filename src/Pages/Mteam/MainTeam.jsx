@@ -12,6 +12,23 @@ import {
 
 import { db } from "../../../Firebase";
 
+// ── Date helper ──────────────────────────────────────────────
+const MONTHS_MAP = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
+function parseDMY(str) {
+  if (!str || typeof str !== "string") return null;
+  str = str.trim();
+  const mname = str.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  if (mname) {
+    const d = Number(mname[1]); const m = MONTHS_MAP[mname[2].toLowerCase().slice(0,3)]; const y = Number(mname[3]);
+    if (d && m !== undefined && y) return new Date(y, m, d);
+  }
+  const slash = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (slash) return new Date(Number(slash[3]), Number(slash[2])-1, Number(slash[1]));
+  const iso = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return new Date(Number(iso[1]), Number(iso[2])-1, Number(iso[3]));
+  return null;
+}
+
 // ── SVG Icons ──────────────────────────────────────────────
 const IcMoney = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
@@ -39,6 +56,12 @@ const IcTicket = () => (
 );
 const IcChevDown = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+);
+const IcRefresh = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-4.9"/></svg>
+);
+const IcEye = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
 );
 
 const ITEMS_PER_PAGE = 10;
@@ -75,6 +98,8 @@ export default function MarketingDashboard({ mteamSession } = {}) {
   const [filterStatus, setFilterStatus] = useState("all");
   const [sortBy, setSortBy] = useState("date");
   const [page, setPage] = useState(1);
+  const [selectedSub, setSelectedSub] = useState(null);
+  const [modalOpen, setModalOpen] = useState(false);
 
   // ── 1. read logged-in user from localStorage ───────────────────────────
   useEffect(() => {
@@ -180,6 +205,14 @@ export default function MarketingDashboard({ mteamSession } = {}) {
   const totalCommission = Math.round(totalRevenue * (commPct / 100));
   const activeSubs      = subscribers.filter((s) => s.Active && !s.Expire).length;
   const expiredSubs     = subscribers.filter((s) => s.Expire).length;
+  const renewalSubs     = subscribers.filter((s) => {
+    if (!s.Active || s.Expire) return false;
+    const exp = parseDMY(s.expirydate);
+    if (!exp) return false;
+    const now = new Date(); now.setHours(0,0,0,0);
+    const diff = Math.ceil((exp - now) / (1000*60*60*24));
+    return diff >= 0 && diff <= 30;
+  }).length;
 
   // ── filtered / sorted list ─────────────────────────────────────────────
   const filtered = subscribers
@@ -256,6 +289,11 @@ export default function MarketingDashboard({ mteamSession } = {}) {
           label="Active Now"
           value={activeSubs}
           sub="live subscriptions"
+        />
+        <StatCard icon={<IcRefresh />} accent="#f59e0b"
+          label="On Renewal"
+          value={renewalSubs}
+          sub="expiring within 30 days"
         />
         <StatCard icon={<IcClock />} accent="#ef4444"
           label="Expired"
@@ -336,19 +374,65 @@ export default function MarketingDashboard({ mteamSession } = {}) {
         </select>
       </div>
 
-      {/* ── SUBSCRIBER LIST ──────────────────────────────────────────── */}
-      <section style={s.listSection}>
-        {visible.length === 0
-          ? <EmptyState />
-          : visible.map((sub, i) => (
-              <SubscriberCard
-                key={sub.documentId}
-                sub={sub}
-                index={i}
-                commPct={commPct}
-              />
-            ))
-        }
+      {/* ── SUBSCRIBER TABLE ─────────────────────────────────────────── */}
+      <section style={{ position:"relative", zIndex:1 }}>
+        {visible.length === 0 ? <EmptyState /> : (
+          <div style={{ overflowX:"auto", borderRadius:14, border:"1px solid var(--p-border)" }}>
+            <table style={{ width:"100%", borderCollapse:"collapse", minWidth:700 }}>
+              <thead>
+                <tr style={{ background:"var(--p-card2)" }}>
+                  {["#","Name / Mobile","Plan","Status","Amount","Commission","Purchase Date","Action"].map((h,i) => (
+                    <th key={h} style={{ padding:"11px 14px", fontSize:11, fontWeight:700, color:"var(--p-text-4)", textTransform:"uppercase", letterSpacing:"0.06em", textAlign: i >= 4 && i <= 6 ? "right" : i === 7 ? "center" : "left", borderBottom:"2px solid var(--p-border)", whiteSpace:"nowrap" }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((sub, i) => {
+                  const badge      = statusBadge(sub);
+                  const commission = Math.round((sub.PaymentAmount ?? 0) * (commPct / 100));
+                  const user       = sub._user;
+                  const name       = sub.UserName ?? user?.name ?? "—";
+                  const date       = sub.PurchaseAt
+                    ? new Date(sub.PurchaseAt).toLocaleDateString("en-IN", { day:"2-digit", month:"short", year:"numeric" })
+                    : "—";
+                  return (
+                    <tr key={sub.documentId} style={{ background: i%2===1 ? "var(--p-bg)" : "transparent", transition:"background 0.15s" }}>
+                      <td style={{ padding:"11px 14px", fontSize:12, color:"var(--p-text-4)", width:36 }}>{(safePage-1)*ITEMS_PER_PAGE+i+1}</td>
+                      <td style={{ padding:"11px 14px" }}>
+                        <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+                          <div style={{ width:36, height:36, borderRadius:10, background:"linear-gradient(135deg,#6366f1,#8b5cf6)", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:800, fontSize:14, flexShrink:0 }}>
+                            {(name||"?")[0].toUpperCase()}
+                          </div>
+                          <div>
+                            <p style={{ margin:0, fontWeight:700, fontSize:13, color:"var(--p-text)" }}>{name}</p>
+                            <p style={{ margin:0, fontSize:11, color:"var(--p-text-3)", display:"flex", alignItems:"center", gap:3 }}><IcPhone /> {sub.mobileNo}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td style={{ padding:"11px 14px" }}>
+                        <span style={{ padding:"2px 10px", borderRadius:6, background:planColor(sub.plan)+"22", color:planColor(sub.plan), fontSize:11, fontWeight:700 }}>{sub.plan ?? "—"}</span>
+                      </td>
+                      <td style={{ padding:"11px 14px" }}>
+                        <span style={{ padding:"2px 9px", borderRadius:6, background:badge.bg, color:badge.color, fontSize:11, fontWeight:700 }}>{badge.label}</span>
+                      </td>
+                      <td style={{ padding:"11px 14px", textAlign:"right", fontWeight:700, fontSize:13, color:"var(--p-text)" }}>{fmtINR(sub.PaymentAmount)}</td>
+                      <td style={{ padding:"11px 14px", textAlign:"right", fontWeight:700, fontSize:13, color:"#10b981" }}>+{fmtINR(commission)}</td>
+                      <td style={{ padding:"11px 14px", textAlign:"right", fontSize:12, color:"var(--p-text-3)" }}>{date}</td>
+                      <td style={{ padding:"11px 14px", textAlign:"center" }}>
+                        <button
+                          onClick={() => { setSelectedSub(sub); setModalOpen(true); }}
+                          style={{ display:"inline-flex", alignItems:"center", gap:5, padding:"6px 12px", borderRadius:8, border:"1.5px solid #6366f160", background:"#6366f115", color:"#a5b4fc", fontSize:12, fontWeight:700, cursor:"pointer" }}
+                        >
+                          <IcEye /> View
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* ── PAGINATION ───────────────────────────────────────────────── */}
@@ -365,6 +449,83 @@ export default function MarketingDashboard({ mteamSession } = {}) {
       <p style={s.footer}>
         {filtered.length} successful subscriber{filtered.length !== 1 ? "s" : ""} total
       </p>
+
+      {/* ── SUBSCRIBER DETAIL MODAL ──────────────────────────────────── */}
+      {modalOpen && selectedSub && (() => {
+        const sub  = selectedSub;
+        const user = sub._user;
+        const badge = statusBadge(sub);
+        const commission = Math.round((sub.PaymentAmount ?? 0) * (commPct / 100));
+        const closeModal = () => { setModalOpen(false); setSelectedSub(null); };
+        return (
+          <div style={{ position:"fixed", inset:0, zIndex:1000, display:"flex", alignItems:"center", justifyContent:"center", padding:"16px" }}
+               onClick={(e) => { if (e.target === e.currentTarget) closeModal(); }}>
+            <div style={{ position:"absolute", inset:0, background:"rgba(0,0,0,0.65)", backdropFilter:"blur(4px)" }} onClick={closeModal} />
+            <div style={{ position:"relative", zIndex:1, background:"var(--p-card)", borderRadius:20, boxShadow:"0 24px 80px #0008", width:"100%", maxWidth:640, maxHeight:"90vh", display:"flex", flexDirection:"column", overflow:"hidden" }}>
+              {/* Header */}
+              <div style={{ padding:"20px 24px 16px", borderBottom:"1px solid var(--p-border)", display:"flex", alignItems:"center", gap:14 }}>
+                <div style={{ width:46, height:46, borderRadius:14, background:"linear-gradient(135deg,#6366f1,#8b5cf6)", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:800, fontSize:20, flexShrink:0 }}>
+                  {(sub.UserName ?? user?.name ?? "?")[0].toUpperCase()}
+                </div>
+                <div style={{ flex:1 }}>
+                  <p style={{ margin:0, fontWeight:800, fontSize:16, color:"var(--p-text)" }}>{sub.UserName ?? user?.name ?? "—"}</p>
+                  <p style={{ margin:0, fontSize:12, color:"var(--p-text-3)" }}>{sub.mobileNo}</p>
+                </div>
+                <button onClick={closeModal} style={{ width:32, height:32, borderRadius:8, border:"none", background:"var(--p-card2)", color:"var(--p-text-3)", fontSize:18, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center" }}>×</button>
+              </div>
+              {/* Body */}
+              <div style={{ overflowY:"auto", padding:"20px 24px", flex:1 }}>
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))", gap:"10px 14px" }}>
+                  {[
+                    { label:"Plan",         value: sub.plan ?? "—" },
+                    { label:"Plan Type",    value: sub.planType ?? "—" },
+                    { label:"Duration",     value: sub.duration ? `${sub.duration} days` : "—" },
+                    { label:"Start Date",   value: sub.startdate ?? "—" },
+                    { label:"Expiry Date",  value: sub.expirydate ?? "—" },
+                    { label:"Amount Paid",  value: fmtINR(sub.PaymentAmount), highlight: true },
+                    { label:"Commission",   value: `+${fmtINR(commission)} (${commPct}%)`, green: true },
+                    { label:"Discount",     value: `${sub.discountPercent ?? 0}%` },
+                    { label:"Status",       value: badge.label, badgeObj: badge },
+                    { label:"Coupon Used",  value: sub.couponApplied ?? "None" },
+                    { label:"Company",      value: sub.company ?? "—" },
+                    { label:"Purchased On", value: sub.PurchaseAt ? new Date(sub.PurchaseAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "—" },
+                  ].map(({ label, value, highlight, green, badgeObj }) => (
+                    <div key={label} style={{ background:"var(--p-bg)", borderRadius:10, padding:"10px 14px" }}>
+                      <p style={{ margin:0, fontSize:10, fontWeight:700, color:"var(--p-text-4)", textTransform:"uppercase", letterSpacing:"0.08em" }}>{label}</p>
+                      {badgeObj ? (
+                        <span style={{ display:"inline-block", marginTop:4, padding:"2px 8px", borderRadius:6, background:badgeObj.bg, color:badgeObj.color, fontSize:12, fontWeight:700 }}>{value}</span>
+                      ) : (
+                        <p style={{ margin:"4px 0 0", fontSize:13, fontWeight:600, color: highlight ? "#f59e0b" : green ? "#10b981" : "var(--p-text)" }}>{value}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {user && (
+                  <div style={{ marginTop:18 }}>
+                    <p style={{ margin:"0 0 10px", fontSize:11, fontWeight:700, color:"#6366f1", textTransform:"uppercase", letterSpacing:"0.12em" }}>User Profile</p>
+                    <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))", gap:"10px 14px" }}>
+                      {[
+                        { label:"Registered Name", value: user.name },
+                        { label:"Verified",        value: user.isverified ? "Yes" : "No" },
+                        { label:"Joined",          value: user.createdAt ? new Date(user.createdAt?.toDate ? user.createdAt.toDate() : user.createdAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "—" },
+                      ].map(({ label, value }) => (
+                        <div key={label} style={{ background:"var(--p-bg)", borderRadius:10, padding:"10px 14px" }}>
+                          <p style={{ margin:0, fontSize:10, fontWeight:700, color:"var(--p-text-4)", textTransform:"uppercase", letterSpacing:"0.08em" }}>{label}</p>
+                          <p style={{ margin:"4px 0 0", fontSize:13, fontWeight:600, color:"var(--p-text)" }}>{value ?? "—"}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {/* Footer */}
+              <div style={{ padding:"14px 24px", borderTop:"1px solid var(--p-border)", display:"flex", justifyContent:"flex-end" }}>
+                <button onClick={closeModal} style={{ padding:"9px 22px", borderRadius:10, border:"1.5px solid var(--p-border)", background:"transparent", color:"var(--p-text-3)", fontSize:13, fontWeight:600, cursor:"pointer" }}>Close</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
